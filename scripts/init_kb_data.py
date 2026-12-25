@@ -59,6 +59,7 @@ features: {}
 
 - `sources/`, `wiki/`, `wiki-index/`, `.llmwiki/state.json`은 자동 생성이다. 직접 고치지 않는다.
 - `raw-data/llm-notes/`는 서버가 쓴다. 직접 고치지 않는다.
+- `raw-data/<name>/`(안에 `.raw-sync.json`이 있는 폴더)은 raw-sync가 원본 repo에서 가져온다. 직접 고치지 않는다.
 - `llmwiki`를 직접 실행하지 않는다. kb-server의 wiki 빌드로만 실행한다.
 """,
 }

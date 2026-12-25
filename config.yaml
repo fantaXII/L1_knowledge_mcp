@@ -59,3 +59,12 @@ mcp:
 backup:
   target_dir: /mnt/kb-backup      # 미리 존재해야 함
   keep_days: 30
+
+raw_sync: []                      # 큰 원본 repo의 일부 폴더를 raw-data/<name>/로 동기화. 생략하면 []
+# raw_sync:
+#   - name: l1-data
+#     repo: https://github.example.com/team/l1-skill-and-data.git
+#     branch: main
+#     paths: [data/l1]            # 원본 repo 기준 폴더
+#     include: ["*.md"]           # 생략하면 ["*.md"]
+#     exclude: ["**/draft/**"]    # 생략하면 []

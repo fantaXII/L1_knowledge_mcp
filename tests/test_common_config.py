@@ -261,3 +261,80 @@ def test_path_rules_are_excluded_only_when_surely_another_branch():
     assert meta.match_path_to_module("l1/a.c", branch="모르는branch") == "L1/TX"
     assert meta.match_path_to_module("rf/a.c", branch="X") == "RF"       # 판정 "모름"
     assert meta.match_path_to_module("phy/a.c", branch="Z") == "Phy"
+
+
+# ---- raw_sync 설정 (raw-sync spec §2.1~2.2) ----
+
+def raw_entry(**fields):
+    return {"name": "l1-data", "repo": "https://h.example.com/t/r.git", "branch": "main", "paths": ["data/l1"], **fields}
+
+
+def with_raw_sync(value):
+    data = example_config()
+    data["raw_sync"] = value
+    return data
+
+
+def test_raw_sync_key_may_be_omitted_or_empty(config_file):
+    data = example_config()
+    data.pop("raw_sync", None)
+    assert load_config(config_file(data)).raw_sync == []
+    assert load_config(config_file(with_raw_sync([]))).raw_sync == []
+    assert load_config(REPO / "config.yaml").raw_sync == []        # 저장소 예시는 raw_sync: []
+
+
+def test_raw_sync_entry_defaults_and_normalized_paths(config_file):
+    config = load_config(config_file(with_raw_sync([raw_entry(paths=["data/l1/", "docs//rf"])])))
+    entry = config.raw_sync[0]
+    assert (entry.name, entry.include, entry.exclude) == ("l1-data", ["*.md"], [])
+    assert entry.paths == ["data/l1", "docs/rf"]              # 정규화한 값을 저장
+
+
+RAW_REJECTED = [
+    ("null", None), ("리스트 아님", {"name": "a"}), ("항목이 매핑 아님", ["l1-data"]),
+    ("모르는 키", [raw_entry(extra=1)]), ("name 없음", [{k: v for k, v in raw_entry().items() if k != "name"}]),
+    ("repo 없음", [{k: v for k, v in raw_entry().items() if k != "repo"}]),
+    ("branch 없음", [{k: v for k, v in raw_entry().items() if k != "branch"}]),
+    ("paths 없음", [{k: v for k, v in raw_entry().items() if k != "paths"}]),
+    ("name 대문자", [raw_entry(name="L1")]), ("name 선두 -", [raw_entry(name="-a")]), ("name 밑줄", [raw_entry(name="a_b")]),
+    ("name 중복", [raw_entry(), raw_entry(repo="https://x/y.git")]),
+    *[(f"예약 이름 {n}", [raw_entry(name=n)]) for n in ("confluence-data", "hld-srs-data", "manual-data", "llm-notes")],
+    ("repo 선두 -", [raw_entry(repo="--upload-pack=x")]), ("repo 개행", [raw_entry(repo="a\nb")]),
+    ("branch 선두 -", [raw_entry(branch="-x")]), ("branch 공백", [raw_entry(branch="a b")]),
+    ("branch ..", [raw_entry(branch="a..b")]), ("branch glob", [raw_entry(branch="rel*")]),
+    ("paths 빈 목록", [raw_entry(paths=[])]), ("paths 빈 문자열", [raw_entry(paths=[""])]),
+    ("paths 절대", [raw_entry(paths=["/data"])]), ("paths ..", [raw_entry(paths=["a/../b"])]),
+    ("paths .", [raw_entry(paths=["."])]), ("paths ./", [raw_entry(paths=["./"])]),
+    ("paths 앞뒤 공백", [raw_entry(paths=[" data"])]), ("paths glob", [raw_entry(paths=["data/*"])]),
+    ("paths 역슬래시", [raw_entry(paths=["a\\b"])]),
+    ("paths 상태 파일", [raw_entry(paths=[".raw-sync.json"])]), ("paths 상태 파일 하위", [raw_entry(paths=[".raw-sync.json/x"])]),
+    ("paths 중복", [raw_entry(paths=["a", "a/"])]), ("paths 포함 관계", [raw_entry(paths=["a", "a/b"])]),
+    ("include 빈 목록", [raw_entry(include=[])]), ("include 대괄호", [raw_entry(include=["[ab].md"])]),
+    ("exclude 대괄호", [raw_entry(exclude=["a]"])]), ("exclude 문자열", [raw_entry(exclude="*.tmp")]),
+]
+
+
+@pytest.mark.parametrize("value", [v for _, v in RAW_REJECTED], ids=[i for i, _ in RAW_REJECTED])
+def test_invalid_raw_sync_is_rejected(config_file, value):
+    with pytest.raises(ConfigError):
+        load_config(config_file(with_raw_sync(value)))
+
+
+def test_raw_sync_allows_empty_exclude_and_two_entries(config_file):
+    data = with_raw_sync([raw_entry(exclude=[]), raw_entry(name="rf-data", paths=["docs"], include=["*.md", "*.txt"])])
+    assert [e.name for e in load_config(config_file(data)).raw_sync] == ["l1-data", "rf-data"]
+
+
+def test_unknown_top_level_key_is_still_rejected_next_to_raw_sync(config_file):
+    data = with_raw_sync([])
+    data["raw_syncs"] = []
+    with pytest.raises(ConfigError):
+        load_config(config_file(data))
+
+
+def test_shared_glob_helper_semantics():
+    from common.pathglob import glob_match
+    assert glob_match("**/draft/**", "draft/a.md") and glob_match("**/draft/**", "data/draft/a.md")
+    assert not glob_match("**/draft/**", "mydraft/a.md")
+    assert glob_match("data/l1/*.md", "data/l1/a.md") and not glob_match("data/l1/*.md", "data/l1/sub/a.md")
+    assert glob_match("*.md", "a.md") and glob_match("a?.md", "ab.md") and not glob_match("a?.md", "a/.md")

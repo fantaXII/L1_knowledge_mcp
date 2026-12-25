@@ -1,10 +1,11 @@
 """kb-data/meta/*.yaml 로더와 branch/module 판정 (spec §2.4)."""
 import re
 import unicodedata
-from functools import lru_cache
 from pathlib import Path
 
 import yaml
+
+from common.pathglob import compile_glob
 
 APPLIES, OTHER_BRANCH, UNKNOWN = "적용", "다른 branch", "모름"
 
@@ -23,12 +24,7 @@ def normalize_path(path: str) -> str:
     return path
 
 
-@lru_cache(maxsize=None)
-def _glob(pattern: str):
-    """`**`는 여러 폴더, `*`와 `?`는 한 폴더 안에서만 일치한다."""
-    parts = re.split(r"(\*\*/|\*\*|\*|\?)", pattern)
-    wildcards = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
-    return re.compile("".join(wildcards.get(p, re.escape(p)) for p in parts))
+_glob = compile_glob  # 의미론은 common/pathglob.py
 
 
 class Meta:

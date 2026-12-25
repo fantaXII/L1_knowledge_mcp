@@ -36,7 +36,7 @@ commit 메시지는 Conventional Commits를 따른다. changelog와 다음 버�
 
 ## 설정
 
-- `config.yaml`: 저장소의 예시를 고친다. 모든 항목이 필요하고 모르는 키는 거부한다. 상대 경로는 이 파일 기준이다.
+- `config.yaml`: 저장소의 예시를 고친다. 모든 항목이 필요하고(`raw_sync`만 생략 가능) 모르는 키는 거부한다. 상대 경로는 이 파일 기준이다.
   `backup.target_dir`는 미리 만든다.
 - `.env`: `.env.example`을 `config.yaml` 옆에 복사해 채운다.
 - 팀 공개: HTTPS 리버스 프록시 + `mcp.auth_enabled: true` + `MCP_AUTH_TOKENS`(쉼표로 여러 개) +
@@ -52,9 +52,34 @@ commit 메시지는 Conventional Commits를 따른다. changelog와 다음 버�
 | `scripts.check_connections` | JIRA·Git·(Perforce)·LLM 접속 확인 |
 | `wiki_build.build` | wiki 빌드. `--skip-git`, `--skip-compile`, `--accept-drop`, `--retry-truncated`, `--dry-run` |
 | `collector.sync --once` | JIRA·GitHub·Perforce 수집과 사례 정리 |
+| `collector.raw_sync` | 원본 repo의 일부 폴더를 `kb-data/raw-data/<name>/`로 동기화. `--check`, `--once [--dry-run] [--accept-empty <name>]`, `--status`, `--prune <name>` |
 | `case_builder.run` | 사례 정리만. `--cleanup-only`는 오래된 분석 기록 삭제 |
 | `db.backup` | `cases.db` 백업 |
 | `mcp_server.server` | MCP 서버(상시 실행, systemd 등). 주소는 `http://<host>:<port>/mcp` |
+
+## raw-sync (원본 repo의 일부 폴더 동기화)
+
+큰 Git repo(예: skill과 data가 함께 있는 repo)에서 data 폴더만 `kb-data/raw-data/<name>/`로 주기적으로 가져온다.
+추가·변경·삭제를 반영하고, wiki 변환은 nightly 빌드가 한다(반영은 다음 빌드). 설계: `plan/sw-지식베이스-mcp-raw-sync-spec-v02.md`
+
+```yaml
+raw_sync:                           # 생략하면 []
+  - name: l1-data                   # raw-data/l1-data/ (예약 이름·중복 불가)
+    repo: https://github.example.com/team/l1-skill-and-data.git
+    branch: main
+    paths: [data/l1]                # 원본 repo 기준 폴더
+    include: ["*.md"]               # 생략하면 ["*.md"]
+    exclude: ["**/draft/**"]        # 생략하면 []
+```
+
+- 처음에는 `--check`로 접속·branch를 확인하고, `--once --dry-run`으로 바뀔 목록을 본다. 항목 추가는 다음 실행부터 반영된다.
+- kb-data에는 서버 작업 폴더가 아니라 `<data>/raw-sync/kb-data`(별도 clone)에서 commit·push한다. 원본은 `<data>/raw-sync/repos/<name>/`에
+  트리만 받는 부분 clone으로 두고 필요한 파일만 받는다. `raw-data/<name>/`은 직접 고치지 않는다(안에 `.raw-sync.json`이 있다).
+- 최초 clone은 1800초, 그 밖의 원격 git 명령은 300초가 제한이다. 아주 큰 원본은 `<data>/raw-sync/repos/<name>/`을
+  `git clone --filter=blob:none --no-checkout --no-tags --single-branch --branch <branch> <repo>`로 미리 만들어 두면 이후에는 fetch만 한다.
+- config에서 항목을 지워도 폴더는 남고 경고만 한다. 지우려면 `--prune <name>`. 한꺼번에 많이 지워지면 다음 빌드가 감소율 안전장치로 멈출 수 있다(`--accept-drop`).
+- 원본 폴더가 비면 안전장치가 멈춘다. 의도한 것이면 `--once --accept-empty <name>`.
+- `meta/features.yaml`의 `docs`에 `<name>/<path>/...`를 적어야 module·branch 범위가 붙는다. 계속 실패하면 `<data>/raw-sync/kb-data`를 지우고 다시 실행한다(원본에서 다시 만들어진다).
 
 ## cron
 
@@ -62,6 +87,7 @@ commit 메시지는 Conventional Commits를 따른다. changelog와 다음 버�
 
 ```cron
 */30 * * * *  cd /srv/kb/kb-server && timeout -k 60 25m .venv/bin/python -m collector.sync --once
+15,45 * * * *  cd /srv/kb/kb-server && timeout -k 60 20m .venv/bin/python -m collector.raw_sync --once
 0 1 * * *     cd /srv/kb/kb-server && timeout -k 60 100m .venv/bin/python -m wiki_build.build
 50 2 * * *    cd /srv/kb/kb-server && timeout -k 60 5m .venv/bin/python -m case_builder.run --cleanup-only
 0 3 * * *     cd /srv/kb/kb-server && timeout -k 60 30m .venv/bin/python -m db.backup
@@ -88,6 +114,7 @@ commit 메시지는 Conventional Commits를 따른다. changelog와 다음 버�
 | `test_search_index.py` | 절 분할, 식별자·한글 검색, 색인 교체 |
 | `test_wiki_build.py` | 정리 규칙, llmwiki 호출, 페이지 검사, index, Git 처리, 빌드 실패 복구 |
 | `test_collector.py` | JIRA·GitHub·Perforce 수집, 연결, revert, 접속 확인 |
+| `test_raw_sync.py` | raw-sync: 첫 동기화·변경·삭제, 건너뜀, 안전장치, 롤백, kb-data clone·push, dry-run, 인증·timeout, 빌드 연동 (로컬 git repo) |
 | `test_case_builder.py` | 사례 판정, 도착 순서, 정정 저장, LLM 실패, 기록 정리 |
 | `test_mcp_server.py` | 도구 7개, 인증, Host/Origin, 동시성, 경로 탈출, 로그 |
 | `test_version.py` | VERSION·package.json·`common.version` 일치, release-it 설정 |

@@ -46,3 +46,13 @@ def test_perforce_disabled_allows_empty_port_and_paths(config_file):
     data["perforce"]["port"] = ""
     data["perforce"]["paths"] = []
     load_config(config_file(data))
+
+
+def test_raw_sync_boundary_values_are_accepted(config_file):
+    data = example_config()
+    data["raw_sync"] = [
+        {"name": "a", "repo": "git@host:org/repo.git", "branch": "release/1.0", "paths": ["d"], "include": ["*"], "exclude": []},
+        {"name": "0-9", "repo": "/srv/git/x.git", "branch": "main", "paths": ["a/b", "a-c", ".hidden/x"]},
+    ]
+    entries = load_config(config_file(data)).raw_sync
+    assert [e.name for e in entries] == ["a", "0-9"] and entries[1].include == ["*.md"]
