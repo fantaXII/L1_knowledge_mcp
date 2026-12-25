@@ -17,6 +17,7 @@ log = logging.getLogger("case_builder")
 MAX_CONSECUTIVE_FAILURES = 3
 HUNK = re.compile(r"^@@ [^@]* @@ (.+)$", re.M)
 FUNCTION_NAME = re.compile(r"([A-Za-z_~][A-Za-z0-9_:~]*)\s*\(")
+NOT_FUNCTIONS = {"if", "for", "while", "switch", "return", "sizeof", "__attribute__"}
 
 
 class ReconcileError(Exception):
@@ -25,7 +26,9 @@ class ReconcileError(Exception):
 
 def functions_in(diff: str) -> list:
     """`git diff -U0`의 hunk 헤더에 적힌 함수 이름."""
-    return sorted({m[1] for header in HUNK.findall(diff) if (m := FUNCTION_NAME.search(header))})
+    names = (next((n for n in FUNCTION_NAME.findall(header) if n not in NOT_FUNCTIONS), None)
+             for header in HUNK.findall(diff))
+    return sorted({name for name in names if name})
 
 
 def _hash(value) -> str:

@@ -90,24 +90,38 @@ def raw_path(relative: str, raw_files: dict) -> str:
     return relative
 
 
+def source_documents(meta) -> dict:
+    """NFC 정규화한 원문 경로 → 그 문서를 docs로 가진 feature 이름들."""
+    documents = {}
+    for name, feature in meta.features.items():
+        for doc in (feature or {}).get("docs") or []:
+            documents.setdefault(unicodedata.normalize("NFC", doc), []).append(name)
+    return documents
+
+
+def source_module(meta, features) -> str:
+    """원문에 연결된 feature들의 modules를 순서를 지켜 중복 없이 ", "로 잇는다 (spec §3.3)."""
+    modules = [m for name in features for m in (meta.features.get(name) or {}).get("modules") or []]
+    return ", ".join(dict.fromkeys(modules))
+
+
 def _index_sources(connection, kb_data: Path, meta):
     nfc = lambda s: unicodedata.normalize("NFC", s)
     raw_root = kb_data / "raw-data"
     raw_files = {nfc(r): r for r in (p.relative_to(raw_root).as_posix() for p in raw_root.rglob("*.md"))}
-    documents = {}
-    for name, feature in meta.features.items():
-        for doc in (feature or {}).get("docs") or []:
-            documents.setdefault(nfc(doc), []).append(name)
+    documents = source_documents(meta)
     root = kb_data / "sources"
     for path in sorted(root.rglob("*.md")):
         relative = path.relative_to(root).as_posix()
         raw = raw_path(nfc(relative), raw_files)
-        from_branch, until_branch = meta.feature_range(documents.get(nfc(raw), []))
+        features = documents.get(nfc(raw), [])
+        from_branch, until_branch = meta.feature_range(features)
+        module = source_module(meta, features)
         text = clean_source(path.read_text(encoding="utf-8"))
         first = next((m for line, fence in lines(text) if fence is None
                       and (m := SECTION_HEADING.fullmatch(line)) and m[1] == "#"), None)
         for title, body in split_sections(text, first[2] if first else path.stem):
-            _insert(connection, title, body, relative, "source", "", from_branch, until_branch, raw)
+            _insert(connection, title, body, relative, "source", module, from_branch, until_branch, raw)
 
 
 def rebuild_wiki_and_sources(connection, kb_data, valid_pages, meta):

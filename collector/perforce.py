@@ -4,8 +4,7 @@ import os
 import re
 import subprocess
 
-FIELD = re.compile(r"\.\.\. (change|user|client|time|desc|status|changeType|path|oldChange"
-                   r"|(?:depotFile|action|type|rev|digest|fileSize)\d+)(?: (.*))?")
+FIELD = re.compile(r"\.\.\. ([A-Za-z0-9_]+)(?: (.*))?")
 
 
 class PerforceError(Exception):
@@ -31,7 +30,8 @@ def environment(config, secrets) -> dict:
 
 
 def records(output: str) -> list:
-    """`p4 -ztag` 출력 → [dict]. 여러 줄 값(desc)은 이어 붙인다."""
+    """`p4 -ztag` 출력 → [dict]. `... <키> <값>`은 모두 읽는다. 여러 줄은 desc만 이어 붙이고,
+    다른 필드 뒤의 빈 줄 같은 나머지는 버린다."""
     found, name = [], None
     for line in output.splitlines():
         match = FIELD.fullmatch(line)
@@ -41,8 +41,11 @@ def records(output: str) -> list:
                 found.append({})
             if found:
                 found[-1][name] = value
-        elif found and name:
-            found[-1][name] += f"\n{line}"
+        elif found and name == "desc":
+            found[-1]["desc"] += f"\n{line}"
+    for record in found:
+        if "desc" in record:
+            record["desc"] = record["desc"].rstrip("\n")  # 레코드 끝의 빈 줄
     return found
 
 
@@ -54,8 +57,8 @@ def collect(connection, config, secrets, meta, since: datetime.date, runner=run_
         output = runner(["-ztag", "changes", "-s", "submitted", "-l", f"{path}@{since:%Y/%m/%d},@now"], env)
         numbers.update(int(r["change"]) for r in records(output))
     stored = {r["sha"] for r in connection.execute("SELECT sha FROM commits WHERE sha LIKE 'p4:%'")}
-    details = [records(runner(["-ztag", "describe", "-s", str(n)], env))[0]
-               for n in sorted(numbers) if f"p4:{n}" not in stored]
+    details = [found[0] for n in sorted(numbers) if f"p4:{n}" not in stored
+               if (found := records(runner(["-ztag", "describe", "-s", str(n)], env)))]
     with connection:
         for change in details:
             ref = f"p4:{change['change']}"

@@ -1,5 +1,6 @@
 """kb-data/meta/*.yaml 로더와 branch/module 판정 (spec §2.4)."""
 import re
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
@@ -16,7 +17,7 @@ def _load(path: Path, default):
 
 
 def normalize_path(path: str) -> str:
-    path = path.replace("\\", "/")
+    path = unicodedata.normalize("NFC", path.replace("\\", "/"))
     while path.startswith(("./", "/")):
         path = path[2:] if path.startswith("./") else path[1:]
     return path

@@ -1,6 +1,7 @@
 """config.yaml 로더 (spec §2.2). 모든 항목이 필수이고 알 수 없는 키는 거부한다."""
 import datetime
 import ipaddress
+import math
 import os
 import re
 from pathlib import Path
@@ -30,7 +31,7 @@ def _int(low=None, high=None):
 
 
 def _positive_number(v):
-    if type(v) not in (int, float) or not v > 0:
+    if type(v) not in (int, float) or not (math.isfinite(v) and v > 0):
         raise ValueError("0보다 큰 수여야 함")
     return v
 
@@ -82,6 +83,12 @@ def _networks(v):
     return v
 
 
+def _optional_str(v):
+    if v is not None and not isinstance(v, str):
+        raise ValueError("문자열 또는 비워 두어야 함")
+    return v
+
+
 def _any_list(v):
     if v is None:
         return []
@@ -98,7 +105,7 @@ SCHEMA = {
     },
     "git": {"repos": _str_map, "github_api_base": _str},
     # port/paths는 enabled일 때만 비어 있으면 안 된다(아래에서 검사).
-    "perforce": {"enabled": _bool, "port": lambda v: v, "paths": _any_list},
+    "perforce": {"enabled": _bool, "port": _optional_str, "paths": _any_list},
     "llm": {
         "base_url": _str, "model": _str, "max_output_tokens": _int(1024),
         "timeout_seconds": _positive_number,
@@ -150,7 +157,7 @@ def load_config(cli_path=None) -> SimpleNamespace:
                 raise ConfigError(f"{name}.{key}: {error}") from error
         sections[name] = SimpleNamespace(**values)
     perforce = sections["perforce"]
-    if perforce.enabled and not (perforce.port and perforce.paths):
+    if perforce.enabled and not (perforce.port and perforce.port.strip() and perforce.paths):
         raise ConfigError("perforce.enabled가 true면 port와 paths가 필요함")
     for key in SCHEMA["paths"]:
         value = Path(getattr(sections["paths"], key))

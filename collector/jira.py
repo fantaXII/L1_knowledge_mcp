@@ -90,7 +90,8 @@ def updated_since(config, last_success_at, now, overlap_minutes) -> str:
     """최초에는 since 날짜, 이후에는 상대 시간(절대 시각은 서비스 계정 시간대로 해석된다)."""
     if last_success_at is None:
         return config.since
-    return f"-{math.ceil((now - last_success_at).total_seconds() / 60) + overlap_minutes}m"
+    elapsed = max(0, math.ceil((now - last_success_at).total_seconds() / 60))  # 시계가 되돌아가도 음수가 되지 않게
+    return f"-{max(1, elapsed + overlap_minutes)}m"
 
 
 def collect(jira: Jira, connection, since: str) -> list:
@@ -98,7 +99,8 @@ def collect(jira: Jira, connection, since: str) -> list:
     condition = f'updated >= "{since}"'
     rows = {i["key"]: jira.row(i)
             for i in jira.search(f"filter = {jira.config.filter_id} AND {condition} ORDER BY key")}
-    stored = [r["key"] for r in connection.execute("SELECT key FROM issues ORDER BY key") if r["key"] not in rows]
+    updated = {r["key"]: r["updated_at"] for r in connection.execute("SELECT key, updated_at FROM issues ORDER BY key")}
+    stored = [key for key in updated if key not in rows]
     for start in range(0, len(stored), PAGE_SIZE):
         keys = stored[start:start + PAGE_SIZE]
         try:
@@ -106,7 +108,8 @@ def collect(jira: Jira, connection, since: str) -> list:
         except HttpError as error:
             if error.status != 400:  # 지워졌거나 권한이 없는 키가 섞이면 전체가 400
                 raise
-            found = [row for key in keys if (row := jira.get_issue(key))]
+            # 개별 조회는 바뀌지 않은 이슈도 돌려준다. 저장된 updated_at과 같으면 다시 저장·색인하지 않는다.
+            found = [row for key in keys if (row := jira.get_issue(key)) and row["updated_at"] != updated[key]]
         rows.update((row["key"], row) for row in found)
     save_issues(connection, rows.values())
     return list(rows)

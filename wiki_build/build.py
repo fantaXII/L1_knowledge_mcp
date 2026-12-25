@@ -13,6 +13,7 @@ from pathlib import Path
 
 from common.config import ConfigError, load_config
 from common.env import load_env, redact_secrets, setup_logging
+from common.git_auth import git_auth
 from common.llm import LLMClient
 from common.lock import LockBusy, file_lock
 from common.meta import Meta
@@ -25,6 +26,7 @@ log = logging.getLogger("wiki_build")
 AUTO_PATHS = ("sources", "wiki", "wiki-index", ".llmwiki/state.json")   # 복원 대상
 SERVER_PATHS = ("raw-data/llm-notes", "meta/page-modules.yaml")          # 서버가 쓰지만 되돌리지 않는 것
 COMMIT_PATHS = (*AUTO_PATHS, *SERVER_PATHS)
+SECRET_KEYS = ("LLM_API_KEY", "GIT_USER", "GIT_TOKEN")  # .env에서 읽는 값(로그 마스킹 대상)
 REPORT = "wiki-index/_report.json"
 KEEP_REPORTS = 30
 INDEX_LOCK_TIMEOUT = 30 * 60
@@ -37,12 +39,13 @@ class BuildError(Exception):
 
 
 class Git:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, secrets=None):
         self.root = root
+        self.secrets = secrets or {}
 
-    def run(self, *args, check=True):
+    def run(self, *args, check=True, env=None):
         done = subprocess.run(["git", "-C", str(self.root), "-c", "core.quotePath=false", *args],
-                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, stdin=subprocess.DEVNULL,
+                              env=env or {**os.environ, "GIT_TERMINAL_PROMPT": "0"}, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, errors="replace")
         if check and done.returncode != 0:
             raise BuildError(f"git {' '.join(args)} 실패: {done.stderr.strip() or done.stdout.strip()}")
@@ -74,17 +77,26 @@ class Git:
         self.run("commit", "-q", "-m", message, "--", *filter(None, changed.split("\0")))
         return True
 
+    def remote(self, *args, check=True):
+        """원격에 접속하는 명령. GIT_TOKEN이 있으면 임시 GIT_ASKPASS로 인증하고, 없으면 기존 동작 그대로다."""
+        if not self.secrets.get("GIT_TOKEN"):
+            return self.run(*args, check=check)
+        # credential.helper를 비워 토큰이 저장되지 않게 하고, redirect된 host에 인증을 보내지 않는다.
+        with git_auth(self.secrets) as env:
+            return self.run("-c", "credential.helper=", "-c", "http.followRedirects=false", *args,
+                            check=check, env=env)
+
     def pull(self):
-        if self.run("pull", "-q", "--rebase", check=False).returncode != 0:
+        if self.remote("pull", "-q", "--rebase", check=False).returncode != 0:
             status = self.run("status", check=False).stdout
             aborted = self.run("rebase", "--abort", check=False).returncode == 0
             raise BuildError(f"git pull --rebase 실패{'(rebase 취소함)' if aborted else ''}: {status.strip()[:500]}")
 
     def push(self):
-        if self.run("push", "-q", check=False).returncode == 0:
+        if self.remote("push", "-q", check=False).returncode == 0:
             return
         self.pull()
-        self.run("push", "-q")
+        self.remote("push", "-q")
 
 
 def commit_message(text="nightly build") -> str:
@@ -251,12 +263,12 @@ def run_build(config, *, skip_git=False, skip_compile=False, accept_drop=False, 
               runner=compiler.run_process, llm=None, index_lock_timeout=INDEX_LOCK_TIMEOUT) -> int:
     """0~6단계. 성공하면 0, 실패·중단하면 1."""
     kb_data, data_dir = config.paths.kb_data, config.paths.data
-    secrets = load_env(config.config_dir, ["LLM_API_KEY"])
+    secrets = load_env(config.config_dir, SECRET_KEYS)
     api_key = secrets.get("LLM_API_KEY", "")
     env = compiler.build_env(config, api_key)
     llm = llm or LLMClient(config.llm, api_key)
     options = dict(skip_compile=skip_compile, accept_drop=accept_drop, retry_truncated=retry_truncated)
-    git = None if skip_git else Git(kb_data)
+    git = None if skip_git else Git(kb_data, secrets)
     report = {"status": "failed", "started_at": datetime.datetime.now().isoformat(timespec="seconds")}
 
     def restore():
@@ -315,7 +327,7 @@ def main(argv=None) -> int:
     setup_logging()
     try:
         config = load_config(config_path)
-        secrets = load_env(config.config_dir, ["LLM_API_KEY"])
+        secrets = load_env(config.config_dir, SECRET_KEYS)
         setup_logging(secrets.values())
         if dry:
             env = compiler.build_env(config, secrets.get("LLM_API_KEY", ""))

@@ -1,23 +1,20 @@
 """GitHub commit·PR 수집과 revert 재계산 (spec §5.2)."""
 import bisect
 import datetime
-import os
 import re
 import subprocess
-import tempfile
 import time
-from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from collector.web import Bearer, get_json, make_session
+from common.git_auth import git_auth  # noqa: F401  (scripts.check_connections가 github.git_auth로 쓴다)
 
 COLLECTED = "refs/kb/collected/"
 RECORD = "\x01\x02"
 PAGE_SIZE = 100
 REVERTS_COMMIT = re.compile(r"This reverts commit ([0-9a-f]{7,40})", re.ASCII)
 REVERTS_PR = re.compile(r"\bReverts\s+([\w.-]+/[\w.-]+)?#(\d+)", re.ASCII)
-ASKPASS = '#!/bin/sh\ncase "$1" in\n  Username*) printf \'%s\\n\' "$KB_GIT_USER";;\n  *) printf \'%s\\n\' "$KB_GIT_TOKEN";;\nesac\n'
 
 
 class GitError(Exception):
@@ -26,22 +23,9 @@ class GitError(Exception):
 
 def slug(url: str) -> str:
     """저장소 URL → owner/repo."""
-    return "/".join(urlsplit(url).path.removesuffix("/").removesuffix(".git").split("/")[-2:])
-
-
-@contextmanager
-def git_auth(secrets):
-    """토큰은 환경 변수로만 넘긴다(명령행과 .git/config에 남지 않는다)."""
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    if not secrets.get("GIT_TOKEN"):
-        yield env
-        return
-    with tempfile.TemporaryDirectory() as folder:
-        script = Path(folder) / "askpass.sh"
-        script.write_text(ASKPASS)
-        script.chmod(0o700)
-        yield {**env, "GIT_ASKPASS": str(script), "KB_GIT_USER": secrets.get("GIT_USER") or "x-access-token",
-               "KB_GIT_TOKEN": secrets["GIT_TOKEN"]}
+    # SCP 형식(git@host:owner/repo.git)은 urlsplit이 경로로 나누지 못한다.
+    path = url.partition(":")[2] if "://" not in url and ":" in url else urlsplit(url).path
+    return "/".join(path.removesuffix("/").removesuffix(".git").split("/")[-2:])
 
 
 def git(args, env=None, stdin=None) -> str:
@@ -73,7 +57,7 @@ def new_commits(mirror: Path, full_since: str | None) -> list:
         return []  # branch가 없으면 git log가 HEAD를 찾다가 실패한다
     # 시각을 안 붙이면 git은 그 날의 "지금 시각"부터로 해석한다.
     select = [f"--since-as-filter={full_since}T00:00:00Z"] if full_since else ["--not", f"--glob={COLLECTED}*"]
-    output = git([f"--git-dir={mirror}", "log", "--branches", *select, "-z", "--name-only", "--no-renames",
+    output = git([f"--git-dir={mirror}", "log", "--branches", "--diff-merges=first-parent", *select, "-z", "--name-only", "--no-renames",
                   "--format=%x01%x02%H%x00%cI%x00%B%x00"])
     commits = []
     for record in output.split(RECORD)[1:]:

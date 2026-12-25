@@ -53,7 +53,9 @@ def llm_note_changes(rows):
         if row["correction_type"] == "general" and row["correction"]:
             parts = [f"# 정정 지식: {' '.join((row['symptom'] or row['request_id']).split())}", row["correction"]]
             if row["log_text"]:
-                parts.append(f"## 관련 로그\n\n```\n{row['log_text']}\n```")
+                # 로그 안의 백틱 연속보다 긴 펜스를 써야 코드 블록이 깨지지 않는다.
+                fence = "`" * max(3, max(map(len, re.findall("`+", row["log_text"])), default=0) + 1)
+                parts.append(f"## 관련 로그\n\n{fence}\n{row['log_text']}\n{fence}")
             writes[name] = "\n\n".join(parts) + "\n"
         else:
             deletes.append(name)

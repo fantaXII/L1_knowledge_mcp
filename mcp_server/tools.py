@@ -15,7 +15,7 @@ from common.markdown import HEADING, front_matter, lines, without_sources_sectio
 from common.meta import APPLIES, Meta
 from db.schema import init_cases_db
 from db.search_index import (clean_source, extract_identifiers, query_terms, raw_path, search_sections,
-                             split_sections)
+                             source_documents, source_module, split_sections)
 
 SEARCH_TYPES = ("wiki", "source", "issue")
 # log 검색에서 버리는 날짜·시각
@@ -107,10 +107,13 @@ def _source_page(config, page_id):
     text = clean_source(path.read_text(encoding="utf-8"))
     title = next((m[2] for line, fence in lines(text) if fence is None
                   and (m := HEADING.fullmatch(line)) and m[1] == "#"), path.stem)
+    meta = _meta(config)
     raw_root = config.paths.kb_data / "raw-data"
     raw_files = {name: name for name in (unicodedata.normalize("NFC", p.relative_to(raw_root).as_posix())
                                          for p in raw_root.rglob("*.md"))}
-    return _page(page_id, "source", title, "", raw_path(page_id, raw_files), split_sections(text, title), True)
+    raw = raw_path(page_id, raw_files)
+    module = source_module(meta, source_documents(meta).get(unicodedata.normalize("NFC", raw), []))
+    return _page(page_id, "source", title, module, raw, split_sections(text, title), True)
 
 
 def _issue_page(config, key):
@@ -243,15 +246,15 @@ def get_module(config, name: str | None = None, path: str | None = None, branch:
 
 # ---- find_cases ----
 
-def _match_text(query: str, body: str, is_log: bool):
-    """일치하면 점수, 아니면 None. body는 소문자."""
+def _match_text(query: str, body: str, lowered: str, is_log: bool):
+    """일치하면 점수, 아니면 None. 식별자는 원문 body(camelCase는 대소문자가 필요)로, 단어는 소문자 lowered로 비교한다."""
     if is_log:
         query = TIMESTAMP.sub(" ", query)
     identifiers = set(extract_identifiers(query)) & set(extract_identifiers(body))
     # query_terms의 한 항목은 원형과 조사 뗀 형태이며 한 토큰으로 센다.
     terms = [usable for variants in query_terms(query)
              if (usable := [v.lower() for v in variants if len(v) >= 2 and not (is_log and v.isdigit())])]
-    ratio = sum(any(v in body for v in variants) for variants in terms) / len(terms) if terms else 0
+    ratio = sum(any(v in lowered for v in variants) for variants in terms) / len(terms) if terms else 0
     if identifiers:
         return max(ratio, 0.5)
     return ratio if ratio >= MATCH_RATIO else None
@@ -265,7 +268,7 @@ def _match_case(case, duplicates, conditions, meta):
     files, functions = json.loads(case["files"] or "[]"), json.loads(case["functions"] or "[]")
     matched = {}
     for name in ("text", "log"):
-        if conditions.get(name) and (score := _match_text(conditions[name], lowered, name == "log")) is not None:
+        if conditions.get(name) and (score := _match_text(conditions[name], body, lowered, name == "log")) is not None:
             matched[name] = score
     if path := conditions.get("path"):
         file_name = PurePosixPath(path.replace("\\", "/")).name

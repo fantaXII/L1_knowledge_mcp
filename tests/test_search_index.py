@@ -180,3 +180,19 @@ def test_snippet_is_cut_at_4000_characters(index, length, truncated):
     reindex_issues(index, ["PROJ-9"])
     result = search_sections(index, "NV_LONG_BODY")[0]
     assert result["snippet"] == body[:4000] and result["truncated"] is truncated
+
+
+def test_source_sections_carry_modules_of_linked_features_without_duplicates(tmp_path, kb_data, meta):
+    meta.features["feature-C"] = {"modules": ["RF", "L1/TX"], "docs": ["hld-srs-data/feat-a-hld.md"]}
+    meta.features["feature-A"]["modules"] = ["L1/TX", "L1/RX"]
+    connection = init_search_db(tmp_path / "search.db")
+    rebuild_wiki_and_sources(connection, kb_data, VALID_PAGES, meta)
+    modules = {r[0] for r in connection.execute("SELECT module FROM sections WHERE type = 'source'")}
+    assert modules == {"L1/TX, L1/RX, RF"}  # docs로 이어진 feature 순서대로, 중복 없이
+    assert search_sections(connection, "THERMAL_LIMIT_IND", type="source", module="RF")
+    connection.close()
+
+
+def test_source_filtered_by_module_is_found(index):
+    hits = search_sections(index, "THERMAL_LIMIT_IND", type="source", module="L1/TX")
+    assert hits and all(h["type"] == "source" and h["module"] == "L1/TX" for h in hits)

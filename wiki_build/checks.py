@@ -46,12 +46,13 @@ def _source_warnings(slug, sources, body, kb_data: Path, meta) -> list:
     warnings = []
     if len(_ranges(sources, kb_data, meta)) >= 2:
         warnings.append(f"적용 범위 혼합: {slug}")
-    original = []
+    original, has_source = [], False
     for name in sources:
         path = kb_data / "sources" / name
         if path.is_file():
+            has_source = True
             original += extract_identifiers(path.read_text(encoding="utf-8"))
-    if original:
+    if has_source:  # 원문에 식별자가 없어도 wiki가 지어낸 식별자는 잡아야 한다
         written = extract_identifiers(body)
         missing = sorted(set(original) - set(written))
         added = sorted(set(written) - set(original))

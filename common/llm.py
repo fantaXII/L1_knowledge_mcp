@@ -1,4 +1,5 @@
 """OpenAI 호환 Chat Completions 얇은 클라이언트 (spec §2.5)."""
+import http.client
 import json
 import time
 import urllib.error
@@ -35,6 +36,8 @@ class LLMClient:
                 failure = f"HTTP {error.code}"
             except ValueError as error:
                 retry, failure = True, f"응답 JSON 파싱 실패: {error}"
+            except http.client.HTTPException as error:  # 응답 도중 연결이 끊김(IncompleteRead 등)
+                retry, failure = True, f"응답 수신 실패: {error!r}"
             except OSError as error:  # 연결 실패, timeout
                 retry, failure = False, str(error)
             if not retry or delay is None:

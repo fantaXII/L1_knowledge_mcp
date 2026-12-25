@@ -1,9 +1,12 @@
 """spec §2: 설정 엄격 검증, 시크릿, 잠금, meta 판정, LLM 클라이언트."""
+import http.client
 import json
 import logging
 import subprocess
 import sys
 import threading
+import unicodedata
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -13,7 +16,7 @@ from common.config import ConfigError, load_config
 from common.env import RedactingFormatter, load_env, redact_secrets
 from common.llm import LLMClient, LLMError
 from common.lock import LockBusy, file_lock
-from common.meta import Meta
+from common.meta import Meta, normalize_path
 from conftest import REPO, example_config
 
 DELETE = object()
@@ -46,7 +49,8 @@ REJECTED = [
     ("polling.overlap_minutes", -1), ("polling.overlap_minutes", 1.5), ("polling.overlap_minutes", True),
     ("jira.api_type", "datacenter"), ("jira.since", "2025/01/01"), ("jira.since", "2025-13-01"),
     ("jira.since", "20250101"), ("jira.project_keys", []), ("jira.project_keys", "PROJ"),
-    ("llm.max_output_tokens", 1023), ("llm.timeout_seconds", 0), ("llm.token_param", "max_output_tokens"),
+    ("llm.max_output_tokens", 1023), ("llm.timeout_seconds", 0), ("llm.timeout_seconds", float("inf")),
+    ("llm.timeout_seconds", float("nan")), ("perforce.port", 1666), ("perforce.port", ["a"]), ("llm.token_param", "max_output_tokens"),
     ("wiki.max_lines", 0), ("wiki.max_page_drop_percent", -1), ("wiki.max_page_drop_percent", 101),
     ("wiki.split_max_chars", 999),
     ("clean.internal_ip_ranges", ["10.0.0.0/33"]), ("clean.internal_ip_ranges", ["not-an-ip"]),
@@ -62,7 +66,7 @@ def test_invalid_setting_is_rejected(config_file, dotted, value):
         load_config(config_file(changed(dotted, value)))
 
 
-@pytest.mark.parametrize("key,empty", [("port", ""), ("port", None), ("paths", [])])
+@pytest.mark.parametrize("key,empty", [("port", ""), ("port", "   "), ("port", None), ("paths", [])])
 def test_enabled_perforce_needs_port_and_paths(config_file, key, empty):
     data = changed("perforce.enabled", True)
     load_config(config_file(data))
@@ -88,13 +92,14 @@ def test_missing_or_broken_config_file(tmp_path):
         load_config(broken)
 
 
-def test_env_reads_only_requested_keys_and_pat_wins(tmp_path):
+def test_env_reads_only_requested_keys_and_keeps_jira_credentials(tmp_path):
     (tmp_path / ".env").write_text(
         "# comment\nJIRA_PAT=pat-12345\nJIRA_USER=bot\nJIRA_PASSWORD=pw-12345\n"
         "LLM_API_KEY=\"sk-test-value\"\nMCP_AUTH_TOKENS=a,b\nGIT_TOKEN=\n", encoding="utf-8")
     assert load_env(tmp_path, ["MCP_AUTH_TOKENS"]) == {"MCP_AUTH_TOKENS": "a,b"}
+    # 인증 방식(server+PAT→Bearer, 그 외 Basic)은 Jira가 고르므로 PAT이 있어도 user/password를 지우지 않는다.
     assert load_env(tmp_path, ["JIRA_PAT", "JIRA_USER", "JIRA_PASSWORD", "LLM_API_KEY", "GIT_TOKEN"]) == {
-        "JIRA_PAT": "pat-12345", "LLM_API_KEY": "sk-test-value"}
+        "JIRA_PAT": "pat-12345", "JIRA_USER": "bot", "JIRA_PASSWORD": "pw-12345", "LLM_API_KEY": "sk-test-value"}
     assert load_env(tmp_path / "none", ["LLM_API_KEY"]) == {}
 
 
@@ -163,6 +168,14 @@ def test_path_to_module(meta):
     assert meta.match_path_to_module("rf/a.c", branch="Z") == "RF"
 
 
+def test_path_is_normalized_to_nfc(tmp_path):
+    nfd = unicodedata.normalize("NFD", "l1/한글 폴더/a.c")
+    assert nfd != "l1/한글 폴더/a.c"
+    assert normalize_path(nfd) == "l1/한글 폴더/a.c"
+    meta = Meta(module_map={"L1/TX": {"paths": ["l1/한글 폴더/**"]}})
+    assert meta.match_path_to_module(nfd) == "L1/TX"
+
+
 def test_feature_range_only_when_all_equal(meta):
     assert meta.feature_range(["feature-A"]) == ("X", "Y")
     assert meta.feature_range(["feature-A", "feature-B"]) == (None, None)
@@ -215,6 +228,20 @@ def test_llm_gives_up_after_two_retries_and_does_not_retry_4xx(llm):
     with pytest.raises(LLMError):
         llm.client.chat([])
     assert len(llm.server.requests) == 4
+
+
+def test_llm_retries_connection_cut_mid_body_and_raises_llm_error(llm, monkeypatch):
+    """응답 도중 연결이 끊기면(IncompleteRead는 OSError도 ValueError도 아니다) 재시도 후 LLMError."""
+    calls = []
+
+    def cut(*args, **kwargs):
+        calls.append(1)
+        raise http.client.IncompleteRead(b"par", 10)
+
+    monkeypatch.setattr(urllib.request, "urlopen", cut)
+    with pytest.raises(LLMError):
+        llm.client.chat([])
+    assert len(calls) == 3 and llm.sleeps == [1, 3]
 
 
 def test_llm_tool_choice_probe(llm):

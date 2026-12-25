@@ -336,6 +336,23 @@ def test_text_needs_30_percent_of_the_tokens(kb, words, matched):
     assert bool(kb.found(text=" ".join(vocabulary))) is matched
 
 
+def test_camel_case_identifier_alone_matches_with_score_at_least_half(kb):
+    """식별자는 소문자화하기 전 원문으로 뽑아야 camelCase가 잡힌다."""
+    kb.case("사례", problem="txPowerCtrl failed after reset")
+    for text in ("txPowerCtrl alpha bravo charlie delta echo foxtrot", "txPowerCtrl alpha bravo"):
+        result, = tools.find_cases(kb.config, text=text)["results"]
+        assert result["matched_on"] == ["text"] and result["score"] >= 0.5
+    assert kb.found(text="TXPOWERCTRL alpha bravo charlie delta echo foxtrot") == []  # 대문자만 같은 식별자는 아니다
+
+
+def test_source_page_and_search_carry_the_modules_of_linked_features(kb):
+    page = tools.get_page(kb.config, "hld-srs-data/feat-a-hld.md")
+    assert page["module"] == "L1/TX"
+    assert tools.get_page(kb.config, "hld-srs-data/feat-a-hld.md")["found"]
+    hits = tools.search(kb.config, "THERMAL_LIMIT_IND", type="source", module="L1/TX")["results"]
+    assert hits and {h["module"] for h in hits} == {"L1/TX"}
+
+
 def test_a_word_and_its_stem_count_as_one_token(kb):
     kb.case("사례", problem="전류")
     # 토큰 3개 중 1개(33%). 조사 뗀 형태를 따로 세면 1/4이 되어 빠진다.
@@ -437,6 +454,15 @@ def test_bearer_token(kb):
         for token in (TOKEN, "second-token"):
             assert post(url, authorization=f"Bearer {token}").status_code == 200
         assert call(url, "search", {"query": "전류"}, token=TOKEN)[0] is False
+
+
+def test_bearer_scheme_is_case_insensitive_but_token_is_not(kb):
+    kb.config.mcp.__dict__.update(auth_enabled=True)
+    with serve(kb, [TOKEN]) as url:
+        for scheme in ("bearer", "BEARER", "Bearer"):
+            assert post(url, authorization=f"{scheme} {TOKEN}").status_code == 200
+        for header in (f"bearer {TOKEN.upper()}", f"Basic {TOKEN}", f"Bearer{TOKEN}"):
+            assert post(url, authorization=header).status_code == 401
 
 
 def test_no_token_needed_when_auth_is_off(kb):

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 
 FIELDS = ("issue_key", "build", "symptom", "suspected_cause", "files", "log_text", "correction", "correction_type")
 CORRECTION_TYPES = ("case", "general", "method")
+BLANK = "' ' || char(9, 10, 13)"  # SQL: TRIM이 공백으로 보는 문자(스페이스, 탭, 줄바꿈)
 
 
 def now() -> str:
@@ -40,7 +41,8 @@ def latest_correction(connection, ref):
     else:
         where, value = "issue_key = ?", ref
     return connection.execute(
-        f"SELECT * FROM log_analyses WHERE {where} AND correction_type = 'case' AND COALESCE(correction, '') <> ''"
+        f"SELECT * FROM log_analyses WHERE {where} AND correction_type = 'case'"
+        f" AND TRIM(COALESCE(correction, ''), {BLANK}) <> ''"
         " ORDER BY created_at DESC, id DESC LIMIT 1", (value,)).fetchone()
 
 
@@ -143,7 +145,7 @@ def save_log_analysis(connection, request_id: str, data: dict) -> str:
             connection.execute(f"UPDATE log_analyses SET {','.join(f'{k} = ?' for k in values)} WHERE request_id = ?",
                                (*values.values(), request_id))
         new = connection.execute(select, (request_id,)).fetchone()
-        is_case = lambda row: row["correction_type"] == "case" and bool(row["correction"])
+        is_case = lambda row: row["correction_type"] == "case" and bool((row["correction"] or "").strip())
         if old and is_case(old) and (not is_case(new) or _ref(old) != _ref(new)):
             apply_corrections(connection, _ref(old))
         if is_case(new):
@@ -157,5 +159,6 @@ def cleanup(connection, keep_days: int, today=None) -> int:
     cutoff = (today - datetime.timedelta(days=keep_days)).isoformat(timespec="microseconds")
     with transaction(connection):
         return connection.execute(
-            "DELETE FROM log_analyses WHERE correction IS NULL AND issue_key IS NULL AND created_at < ?",
+            f"DELETE FROM log_analyses WHERE TRIM(COALESCE(correction, ''), {BLANK}) = ''"
+            f" AND TRIM(COALESCE(issue_key, ''), {BLANK}) = '' AND created_at < ?",
             (cutoff,)).rowcount

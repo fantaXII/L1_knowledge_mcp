@@ -66,36 +66,49 @@ def build_index(kb_data, valid: dict, meta):
             warnings.append(f"index 항목 {MAX_ENTRIES}개 초과: {path}: {entries}개")
         files[path] = "\n".join([f"# {title}", "", *body]).rstrip() + "\n"
 
-    cp = (meta.taxonomy or {}).get("CP") or {}
-    body = ["## overall", "- [overall](overall/index.md)", "", "## layers"]
-    overall = []
-    path = "CP/overall/index.md"
-    for name in cp.get("overall") or []:
-        overall += [f"## {name}", *page_links(by_module.get(name, []), path), ""]
-    add(path, "overall", overall)
+    def add_group(group, spec):
+        """group(CP, AP...)의 overall/layers/cross-cutting 트리를 만들고 <group>/index.md의 본문을 돌려준다."""
+        top = _safe(group)
+        body = ["## overall", "- [overall](overall/index.md)", "", "## layers"]
+        overall = []
+        path = f"{top}/overall/index.md"
+        for name in spec.get("overall") or []:
+            overall += [f"## {name}", *page_links(by_module.get(name, []), path), ""]
+        add(path, "overall", overall)
 
-    layers = {}
-    for name in cp.get("layers") or []:
-        layer, _, sub = str(name).partition("/")
-        layers.setdefault(layer, {})
-        if sub:
-            layers[layer][sub] = name
-    for layer, subs in layers.items():
-        folder = f"layers/{_safe(layer)}"
-        body.append(f"- [{layer}]({folder}/index.md)")
-        body += [f"  - [{sub}]({folder}/{_safe(sub)}/index.md)" for sub in subs]
-        path = f"CP/{folder}/index.md"
-        add(path, layer, [*(f"- [{sub}]({_safe(sub)}/index.md)" for sub in subs),
-                          *page_links(by_module.get(layer, []), path)])
-        for sub, module in subs.items():
-            path = f"CP/{folder}/{_safe(sub)}/index.md"
-            add(path, module, page_links(by_module.get(module, []), path))
+        layers = {}
+        for name in spec.get("layers") or []:
+            layer, _, sub = str(name).partition("/")
+            layers.setdefault(layer, {})
+            if sub:
+                layers[layer][sub] = name
+        for layer, subs in layers.items():
+            folder = f"layers/{_safe(layer)}"
+            body.append(f"- [{layer}]({folder}/index.md)")
+            body += [f"  - [{sub}]({folder}/{_safe(sub)}/index.md)" for sub in subs]
+            path = f"{top}/{folder}/index.md"
+            add(path, layer, [*(f"- [{sub}]({_safe(sub)}/index.md)" for sub in subs),
+                              *page_links(by_module.get(layer, []), path)])
+            for sub, module in subs.items():
+                path = f"{top}/{folder}/{_safe(sub)}/index.md"
+                add(path, module, page_links(by_module.get(module, []), path))
 
-    body += ["", "## cross-cutting"]
-    for name in cp.get("cross-cutting") or []:
-        path = f"CP/cross-cutting/{_safe(name)}/index.md"
-        body.append(f"- [{name}](cross-cutting/{_safe(name)}/index.md)")
-        add(path, name, page_links(by_module.get(name, []), path))
+        body += ["", "## cross-cutting"]
+        for name in spec.get("cross-cutting") or []:
+            path = f"{top}/cross-cutting/{_safe(name)}/index.md"
+            body.append(f"- [{name}](cross-cutting/{_safe(name)}/index.md)")
+            add(path, name, page_links(by_module.get(name, []), path))
+        return body
+
+    taxonomy = meta.taxonomy or {}
+    body = add_group("CP", taxonomy.get("CP") or {})
+    # CP 밖의 최상위 그룹(AP)도 같은 구조로 만들고 CP/index.md에서 잇는다.
+    others = [str(group) for group in taxonomy if group != "CP"]
+    for group in others:
+        body_of_group = add_group(group, taxonomy[group] or {})
+        add(f"{_safe(group)}/index.md", group, body_of_group)
+    if others:
+        body += ["", "## 그 밖의 분류", *(f"- [{group}](../{_safe(group)}/index.md)" for group in others)]
     body += ["", "## features", "- [features](features/index.md)"]
     if by_module.get(UNCLASSIFIED):
         body += ["", f"## {UNCLASSIFIED}", *page_links(by_module[UNCLASSIFIED], "CP/index.md")]

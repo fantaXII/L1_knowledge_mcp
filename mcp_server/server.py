@@ -11,7 +11,7 @@ import threading
 import time
 
 import uvicorn
-from mcp.server import MCPServer
+from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
@@ -53,14 +53,15 @@ class BearerAuth:
 
     def __init__(self, app, tokens):
         self.app = app
-        self.expected = [f"Bearer {t}".encode() for t in tokens]
+        self.expected = [t.encode() for t in tokens]
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
             return await self.app(scope, receive, send)
-        given = dict(scope.get("headers") or []).get(b"authorization", b"")
-        # 어느 토큰과 맞았는지가 시간으로 드러나지 않게 모두 비교한다.
-        if sum(hmac.compare_digest(given, expected) for expected in self.expected):
+        scheme, _, given = dict(scope.get("headers") or []).get(b"authorization", b"").partition(b" ")
+        # scheme은 대소문자를 가리지 않는다(RFC 9110). 어느 토큰과 맞았는지가 시간으로 드러나지 않게 모두 비교한다.
+        matches = sum(hmac.compare_digest(given, expected) for expected in self.expected)
+        if scheme.lower() == b"bearer" and matches:
             return await self.app(scope, receive, send)
         body = b'{"error": "unauthorized"}'
         await send({"type": "http.response.start", "status": 401, "headers": [

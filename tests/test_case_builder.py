@@ -722,6 +722,30 @@ def test_cleanup_deletes_only_old_unlinked_records_without_correction(world):
     assert world.active() == ["log:old-corrected"]
 
 
+def test_cleanup_treats_blank_strings_as_empty(world):
+    world.save("old-blank", issue_key="", correction="")
+    world.save("old-spaces", issue_key="  ", correction=" \n")
+    world.save("old-linked", issue_key="PROJ-1")
+    old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=366)).isoformat(
+        timespec="microseconds")
+    with world.cases:
+        world.cases.execute("UPDATE log_analyses SET created_at = ?", (old,))
+    assert store.cleanup(world.cases, 365) == 2
+    assert [r[0] for r in world.cases.execute("SELECT request_id FROM log_analyses")] == ["old-linked"]
+
+
+@pytest.mark.parametrize("header, expected", [
+    ("static int tx_init(int x)", ["tx_init"]),
+    ("if (x)", []),
+    ("__attribute__((weak)) void tx_start(void)", ["tx_start"]),
+    ("while (n) for (;;)", []),
+    ("return sizeof(int)", []),
+    ("switch (a) tx_dispatch(b)", ["tx_dispatch"]),
+])
+def test_functions_in_skips_keywords_and_attributes(header, expected):
+    assert rules.functions_in(f"@@ -1 +1 @@ {header}\n+x\n") == expected
+
+
 def cli(config_path, tmp_path, *args):
     return subprocess.run([sys.executable, "-m", *args, "--config", str(config_path)], cwd=REPO,
                           env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"},

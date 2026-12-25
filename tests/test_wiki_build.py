@@ -555,6 +555,93 @@ def test_more_than_50_entries_is_reported(kb_data):
     assert warnings == ["index 항목 50개 초과: CP/layers/RF/index.md: 51개"]
 
 
+def test_taxonomy_ap_group_gets_its_own_index_tree_linked_from_cp(kb_data):
+    taxonomy = {"CP": {"layers": ["RF"]}, "AP": {"overall": ["앱 개요"], "layers": ["RIL", "RIL/call"],
+                                                  "cross-cutting": ["보안"]}}
+    meta = Meta(taxonomy=taxonomy, page_modules={
+        "rf-page": {"modules": ["RF"]}, "ap-page": {"modules": ["RIL"]}, "call-page": {"modules": ["RIL/call"]},
+        "sec-page": {"modules": ["보안"]}, "overview-page": {"modules": ["앱 개요"]}})
+    valid = {slug: slug for slug in meta.page_modules}
+    files, _, _ = index_builder.build_index(kb_data, valid, meta)
+    assert {"AP/index.md", "AP/overall/index.md", "AP/layers/RIL/index.md", "AP/layers/RIL/call/index.md",
+            "AP/cross-cutting/보안/index.md"} <= set(files)
+    assert "ap-page" in files["AP/layers/RIL/index.md"] and "call-page" in files["AP/layers/RIL/call/index.md"]
+    assert "(../../../../../wiki/concepts/call-page.md)" in files["AP/layers/RIL/call/index.md"]
+    assert "sec-page" in files["AP/cross-cutting/보안/index.md"] and "overview-page" in files["AP/overall/index.md"]
+    assert "[AP](../AP/index.md)" in files["CP/index.md"]
+    assert "(layers/RIL/index.md)" in files["AP/index.md"]
+    indexed = "".join(files.values())
+    assert all(slug in indexed for slug in valid)          # 어느 페이지도 index에서 사라지지 않는다
+    assert "_unclassified" not in files["CP/index.md"]
+
+
+def test_cp_only_taxonomy_output_has_no_extra_groups(kb_data):
+    meta = Meta(taxonomy={"CP": {"layers": ["RF"]}}, page_modules={"p": {"modules": ["RF"]}})
+    files, _, _ = index_builder.build_index(kb_data, {"p": "t"}, meta)
+    assert not any(path.startswith("AP/") for path in files) and "그 밖의 분류" not in files["CP/index.md"]
+
+
+def test_wiki_identifiers_are_compared_even_when_source_has_none(tmp_path):
+    write(tmp_path, "sources/plain.md", "식별자 없는 본문\n")
+    write(tmp_path, "wiki/concepts/plain.md",
+          "---\ntitle: plain\nsources: [plain.md]\n---\nNV_HALLUCINATED_ID 를 쓴다\n")
+    assert "원문에 없는 식별자: plain: nv_hallucinated_id" in checks.check_pages(tmp_path, [], 400, Meta()).warnings
+    # 원문 파일이 하나도 없으면 비교하지 않는다
+    write(tmp_path, "wiki/concepts/nosource.md", "---\ntitle: n\nsources: [none.md]\n---\nNV_SOME_ID\n")
+    assert not [w for w in checks.check_pages(tmp_path, [], 400, Meta()).warnings if "nosource" in w]
+
+
+def test_llm_note_fence_is_longer_than_backticks_in_log():
+    log = "앞\n```c\ncode\n```\n````\n뒤"
+    rows = [{"request_id": "r1", "correction_type": "general", "correction": "정정", "symptom": "증상",
+             "log_text": log}]
+    writes, _ = clean.llm_note_changes(rows)
+    (text,) = writes.values()
+    assert f"\n`````\n{log}\n`````\n" in text
+    plain = clean.llm_note_changes([{**rows[0], "log_text": "평범한 로그"}])[0]
+    assert "\n```\n평범한 로그\n```\n" in next(iter(plain.values()))
+
+
+def test_git_pull_and_push_use_askpass_only_when_token_is_set(repo, monkeypatch):
+    for name in ("GIT_ASKPASS", "SSH_ASKPASS", "KB_GIT_USER", "KB_GIT_TOKEN"):
+        monkeypatch.delenv(name, raising=False)  # 실행 환경에 이미 있는 값과 섞이지 않게
+    seen = []
+    real = subprocess.run
+
+    def spy(args, **kwargs):
+        seen.append((args, kwargs.get("env") or {}))
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    secrets = {"GIT_USER": "git-user", "GIT_TOKEN": "git-token-SECRET"}
+    authed = build.Git(repo.kb, secrets)
+    authed.pull()
+    authed.push()
+    remote_calls = [(a, e) for a, e in seen if any(x in a for x in ("pull", "push"))]
+    assert len(remote_calls) == 2
+    for args, environment in remote_calls:
+        assert "GIT_ASKPASS" in environment and environment["KB_GIT_TOKEN"] == "git-token-SECRET"
+        assert environment["KB_GIT_USER"] == "git-user" and environment["GIT_TERMINAL_PROMPT"] == "0"
+        assert "git-token-SECRET" not in " ".join(args) and "credential.helper=" in args
+    seen.clear()
+    plain = build.Git(repo.kb)
+    plain.pull()
+    plain.push()
+    assert seen and not any("GIT_ASKPASS" in e or "KB_GIT_TOKEN" in e for _, e in seen)
+
+
+def test_build_reads_git_credentials_and_masks_them(repo, monkeypatch):
+    (repo.tmp / ".env").write_text("LLM_API_KEY=llm-key-SECRET\nGIT_USER=git-user-X\nGIT_TOKEN=git-token-SECRET\n")
+    assert set(build.SECRET_KEYS) >= {"LLM_API_KEY", "GIT_USER", "GIT_TOKEN"}
+    environments = []
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: (environments.append((args, kw.get("env") or {})),
+                                                               real(args, **kw))[1])
+    assert repo.build(skip_git=False) == 0
+    assert any("GIT_ASKPASS" in e for a, e in environments if "pull" in a or "push" in a)
+    assert "git-token-SECRET" not in "".join(p.read_text(encoding="utf-8") for p in (repo.data / "reports").glob("*"))
+
+
 # ---- 색인·보고서·잠금 ----
 
 def test_build_without_git_writes_index_and_reports_and_keeps_30(env):

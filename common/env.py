@@ -6,7 +6,8 @@ from pathlib import Path
 def load_env(config_dir, keys) -> dict:
     """.env에서 keys에 있는 것만 돌려준다. 없거나 빈 값은 빠진다.
 
-    JIRA_PAT이 있으면 JIRA_USER/JIRA_PASSWORD는 버린다.
+    JIRA 인증 방식은 여기서 고르지 않는다. JIRA_PAT과 JIRA_USER/JIRA_PASSWORD를 모두 돌려주고
+    collector.jira.Jira가 api_type에 따라 고른다(server+PAT이면 Bearer, 그 외 Basic).
     """
     path = Path(config_dir) / ".env"
     values = {}
@@ -18,9 +19,6 @@ def load_env(config_dir, keys) -> dict:
                 value = value[1:-1]
             if sep and value and key in keys:
                 values[key] = value
-    if values.get("JIRA_PAT"):
-        values.pop("JIRA_USER", None)
-        values.pop("JIRA_PASSWORD", None)
     return values
 
 

@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import threading
+import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -316,7 +317,7 @@ def test_bad_request_falls_back_to_each_key_and_skips_404(env):
     assert env.sync() == 0
     env.fake.filtered.clear()
     del env.fake.issues["PROJ-2"]                   # 삭제된 이슈 → key in 전체가 400
-    env.fake.issues["PROJ-1"] = issue("PROJ-1", status="Resolved")
+    env.fake.issues["PROJ-1"] = issue("PROJ-1", status="Resolved", updated="2026-02-02T00:00:00.000+0900")
     assert env.sync() == 0
     assert env.query("SELECT key, status FROM issues ORDER BY key") == [
         ("PROJ-1", "Resolved"), ("PROJ-2", "Open")]
@@ -892,3 +893,101 @@ def test_link_disappears_when_key_is_removed_from_pr_body(env):
     env.fake.pr(1, body="PROJ-2", updated="2026-03-02T00:00:00Z")
     assert env.sync() == 0
     assert env.query("SELECT issue_key FROM issue_links") == [("PROJ-2",)]
+
+
+# ---- 리뷰 v02 회귀 시험 ----
+
+def authorization(fake, path):
+    return next(h["Authorization"] for p, _, h in fake.server.requests if p == path)
+
+
+def test_cloud_uses_basic_with_user_and_password_even_when_pat_is_set(tmp_path, config_file, fake, repo):
+    from common.env import load_env
+    env = Env(tmp_path, config_file, fake, repo, "cloud")
+    fake.add("PROJ-1")
+    secrets = load_env(tmp_path, SECRETS)
+    assert secrets["JIRA_USER"] == "jira-user" and secrets["JIRA_PAT"]  # PAT이 있어도 user/password를 지우지 않는다
+    assert env.sync() == 0
+    header = authorization(fake, "/rest/api/2/search/jql")
+    assert base64.b64decode(header.removeprefix("Basic ")).decode() == "jira-user:jira-pw-SECRET"
+
+
+def test_server_with_pat_uses_bearer_not_basic(env):
+    env.fake.add("PROJ-1")
+    assert env.sync() == 0
+    assert authorization(env.fake, "/rest/api/2/search") == f"Bearer {SECRETS['JIRA_PAT']}"
+
+
+def test_merge_commit_of_branch_older_than_since_stores_files(env):
+    env.repo.commit("base", files=("docs/readme.md",), date="2024-12-01T00:00:00+00:00")
+    env.repo.git("checkout", "-q", "-b", "feature")
+    old = env.repo.commit("old work", files=("l1/tx/a.c",), date="2024-12-20T00:00:00+00:00")
+    env.repo.git("checkout", "-q", "main")
+    env.repo.git("merge", "-q", "--no-ff", "feature", "-m", "merge feature",)
+    merge = env.repo.git("rev-parse", "HEAD")
+    env.repo.push()
+    assert env.sync() == 0
+    # since(2025-01-01) 이전의 old는 빠지고, 그 뒤에 만든 merge commit만 first-parent 기준 파일과 함께 저장된다.
+    assert env.query("SELECT sha FROM commits WHERE sha IN (?, ?)", old, merge) == [(merge,)]
+    assert env.query("SELECT path, module FROM commit_files WHERE sha = ?", merge) == [("l1/tx/a.c", "L1/TX")]
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("git@github.example.com:team/modem.git", "team/modem"),
+    ("ssh://git@github.example.com/team/modem.git", "team/modem"),
+    ("https://github.example.com/team/modem.git/", "team/modem"),
+    ("/srv/git/team/modem.git", "team/modem"),
+])
+def test_slug_handles_scp_style_urls(url, expected):
+    assert github.slug(url) == expected
+
+
+def test_perforce_parses_every_field_and_keeps_only_desc_multiline():
+    output = ("... change 7\n... time 1767225600\n... desc PROJ-5 fix\nsecond line\n\nthird after blank\n"
+              "... stream //depot/main\n... depotFile0 //depot/l1/tx/a.c\n... movedFile0 //depot/l1/tx/old.c\n"
+              "... depotFile1 //depot/l1/tx/b.c\n\n\n... change 8\n... desc other\n\n")
+    first, second = perforce.records(output)
+    assert first["desc"] == "PROJ-5 fix\nsecond line\n\nthird after blank"
+    assert first["stream"] == "//depot/main"
+    assert first["depotFile0"] == "//depot/l1/tx/a.c" and first["movedFile0"] == "//depot/l1/tx/old.c"
+    assert first["depotFile1"] == "//depot/l1/tx/b.c"
+    assert second == {"change": "8", "desc": "other"}
+
+
+def test_perforce_skips_empty_describe_output(env):
+    env.data["perforce"] = {"enabled": True, "port": "ssl:p4:1666", "paths": ["//depot/l1/..."]}
+    env.config_path.write_text(yaml.safe_dump(env.data))
+    (env.tmp / "kb-data" / "meta" / "module-map.yaml").write_text('L1/TX: {paths: ["depot/l1/**"]}\n')
+    runner, _ = p4_output({1: ["//depot/l1/a.c"], 2: ["//depot/l1/b.c"]})
+    empty_for_2 = lambda args, environment: "" if args[-1] == "2" and "describe" in args else runner(args, environment)
+    assert env.sync(p4_runner=empty_for_2) == 0
+    assert env.query("SELECT ref FROM changes") == [("p4:1",)]
+
+
+def test_unchanged_issues_from_per_key_fallback_are_not_saved_again(env, monkeypatch):
+    for key in ("PROJ-1", "PROJ-2", "PROJ-3"):
+        env.fake.add(key)
+    assert env.sync() == 0
+    env.fake.filtered.clear()
+    del env.fake.issues["PROJ-2"]                   # key in (...) 전체가 400
+    env.fake.issues["PROJ-1"] = issue("PROJ-1", status="Resolved", updated="2026-02-02T00:00:00.000+0900")
+    saved, real = [], jira.save_issues
+
+    def spy(connection, rows):
+        rows = list(rows)
+        saved.extend(row["key"] for row in rows)
+        real(connection, rows)
+
+    monkeypatch.setattr(jira, "save_issues", spy)
+    assert env.sync() == 0
+    assert env.query("SELECT key, status FROM issues ORDER BY key") == [
+        ("PROJ-1", "Resolved"), ("PROJ-2", "Open"), ("PROJ-3", "Open")]
+    assert saved == ["PROJ-1"]  # PROJ-3은 updated_at이 같아 다시 저장·색인하지 않는다
+
+
+@pytest.mark.parametrize("elapsed, overlap, expected", [
+    (datetime.timedelta(0), 0, "-1m"), (datetime.timedelta(minutes=-5), 0, "-1m"),
+    (datetime.timedelta(minutes=-5), 10, "-10m"), (datetime.timedelta(minutes=30), 0, "-30m")])
+def test_updated_since_never_goes_below_one_minute_or_negative(elapsed, overlap, expected):
+    config = types.SimpleNamespace(since="2025-01-01")
+    assert jira.updated_since(config, NOW, NOW + elapsed, overlap) == expected
