@@ -225,7 +225,7 @@ MCP_AUTH_TOKENS=
   - `from_branch`/`until_branch` 중 지정된 값이 `branches.order`에 없으면 `"모름"`.
 - `match_path_to_module(path: str, branch: str | None = None) -> str | None`:
   - 경로 정규화(`./`, 선행 `/`, `\` → `/` 통일) 후 `fnmatch` / glob(`**`) 매칭.
-  - `branch` 지정 시 각 경로 규칙의 `from`/`until`이 `"적용"`인 항목만 후보로 사용한다(`branch=None`이면 범위 무관 매칭).
+  - `branch` 지정 시 판정이 `"다른 branch"`인 경로 규칙만 제외한다. `from`/`until`이 없는 규칙은 모든 branch에 적용하고, `"모름"`이면 후보로 둔다(`branch=None`이면 범위 무관 매칭). feature의 "범위 없음=모름" 규칙과는 다르다.
   - 복수 모듈 매칭 시 가장 긴 구체 패턴(와일드카드 제외 문자 수 기준)을 반환한다.
 - **페이지/문서의 적용 범위**: 연결된 feature들의 `(from, until)`이 **모두 같을 때만** 그 범위를 기록하고, 다르면 비운다(=모름).
 
@@ -373,6 +373,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS sections USING fts5(
 3. **2글자 `LIKE` 폴백**: 1·2단계 결과가 `limit`보다 적을 때만 2글자 토큰을 `title LIKE ? OR body LIKE ?`로 조회한다. `%`, `_`, `\`는 이스케이프(`ESCAPE '\'`)한다. 정렬은 일치 토큰 수, 제목 일치 순.
 
 - 중복 `section_id`는 가장 높은 단계·점수 하나만 유지한다.
+- `snippet`은 절 본문의 앞 4000자다. 넘으면 자르고 `truncated: true`, 아니면 `false`. 전체는 `get_page`로 읽는다.
 - `type`과 `module` 파라미터는 SQL `WHERE`로 필터링한다. (`module`은 정확 일치 또는 `, ` 포함 매칭)
 - `branch` 파라미터는 **결과를 숨기지 않고** 각 항목에 `branch_status: "적용" | "다른 branch" | "모름"`만 계산해 붙인다.
 
@@ -609,7 +610,7 @@ CLI: `python -m case_builder.run [--config ...] [--cleanup-only]`
 
 ### 6.1 `reconcile_all()` (`rules.py`)
 
-- 바뀐 이슈만이 아니라 **저장된 모든 이슈와 JIRA 없는 PR**을 매번 평가한다. 결과는 저장된 상태의 순수 함수다(도착 순서·재실행과 무관).
+- 바뀐 이슈만이 아니라 **저장된 모든 이슈와 JIRA 없는 PR**을 매번 평가한다. 결과는 저장된 상태의 순수 함수다(도착 순서·재실행과 무관). 단, 정정이 Duplicate 이슈에 있으면 도착 순서에 따라 그 이슈의 비활성 자기 사례가 남을 수 있다(활성 사례와 연결은 같다).
 - LLM은 `input_hash`(이슈 제목/본문/댓글 + PR 설명/diff 해시)가 다를 때만 부른다. **요약에 성공한 뒤에만** hash를 저장하므로, LLM 실패나 늦게 온 원본(Duplicate)은 다음 주기에 자동 재시도된다.
 - 실행당 LLM 호출은 `cases.max_llm_per_run`까지. 연속 3회 실패하면 그 실행의 LLM 단계를 중단한다.
 - LLM 호출 중에는 DB 쓰기 트랜잭션을 잡지 않는다.
@@ -644,6 +645,7 @@ CLI: `python -m case_builder.run [--config ...] [--cleanup-only]`
 
 **JIRA 없는 PR**
 
+- module-map 경로를 건드린 PR(연결 commit 또는 `merge_sha`의 `commit_files.module`이 하나라도 있음)만 LLM으로 판정한다. 그 밖의 PR은 사례로 만들지 않는다.
 - 유효한 수정 PR이고 설명에 **원인이 적힌 버그 수정**으로 판정될 때만 `cases(origin='pr', active=1)`. revert되면 `active=0`.
 - "사례 아님" 판정은 `search.db:case_checks`에 `input_hash`와 함께 기억한다.
 - PR의 이슈 키가 나중에 생기면 PR 기준 사례는 `active=0`.
@@ -699,7 +701,7 @@ CLI: `python -m case_builder.run [--config ...] [--cleanup-only]`
 
 | 도구 | 시그니처 | 반환 JSON 핵심 필드 |
 |---|---|---|
-| `search` | `search(query: str, type: str \| None = None, module: str \| None = None, branch: str \| None = None, limit: int = 5)` | `{query, total, results: [{page, section, type, module, branch_status, source, snippet, match_kind, score}]}` (`type`은 `wiki`/`source`/`issue`) |
+| `search` | `search(query: str, type: str \| None = None, module: str \| None = None, branch: str \| None = None, limit: int = 5)` | `{query, total, results: [{page, section, type, module, branch_status, source, snippet, truncated, match_kind, score}]}` (`type`은 `wiki`/`source`/`issue`) |
 | `get_page` | `get_page(id: str, section: str \| None = None)` | `{id, type, title, module, source, sections: [{heading, content}], found, excluded?, excluded_reason?}` |
 | `browse_index` | `browse_index(path: str = "CP")` | `{path, content, children: [str], found}` (`wiki-index/<path>/index.md` 또는 파일 반환) |
 | `get_feature` | `get_feature(name: str, branch: str \| None = None)` | `{name, branch_status, from, until, replaces, modules, jira, functions, nv, docs: [{path, chapters: [str]}], checks: [...], uncovered_chapters: [str], found}` (**`checks` 개수 제한 없음**) |
@@ -816,6 +818,10 @@ CLI: `python -m case_builder.run [--config ...] [--cleanup-only]`
 | cron이 HOME에서 실행돼 실패, 정리 실패 시 백업 생략 | 실측 | `cd` 추가, 줄 분리 |
 | 커밋 단위 계획 | 문서 검토 | 구현 단계 6개 + 회귀 시험 |
 | 실환경 미검증 상태의 운영 | 문서 검토 | 운영 투입 조건 (§10) |
+| 범위 없는 module-map 경로 규칙이 branch 지정 시 모두 빠짐 | 구현 검토 | 범위 없는 규칙은 모든 branch에 적용, "다른 branch"일 때만 제외 (§2.4) |
+| 도착 순서 무관 요구와 `save`의 자기 사례 생성이 충돌 | 구현 검토 | 활성 사례와 연결만 순서와 무관. Duplicate 이슈의 비활성 자기 사례는 남을 수 있음 (§6.1) |
+| L1과 무관한 PR도 사례가 됨 | 구현 검토 | JIRA 없는 PR은 module-map 경로를 건드린 것만 판정 (§6.1) |
+| 검색 결과가 절 전체를 담아 커짐 | 구현 검토 | `snippet` 최대 4000자 + `truncated` (§3.3, §7.2) |
 
 ## 부록 B. 아직 확인 못 한 것과 알려진 한계
 

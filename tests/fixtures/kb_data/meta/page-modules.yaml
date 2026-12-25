@@ -1,0 +1,3 @@
+tx-power-control: {modules: [L1/TX], features: [feature-A]}
+rf-calibration: {modules: [RF, L1/TX], features: [feature-B]}
+retired-page: {modules: [L1/TX], features: []}

@@ -1,0 +1,13 @@
+branches:
+  order: [X, Y, Z]
+  customer: {customer-a-y: Y}
+features:
+  feature-A:
+    from: X
+    until: Y
+    modules: [L1/TX]
+    docs: [hld-srs-data/feat-a-hld.md]
+  feature-B:
+    from: Z
+    replaces: feature-A
+    modules: [L1/TX]

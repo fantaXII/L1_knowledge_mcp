@@ -1,0 +1,83 @@
+# kb-server
+
+L1 지식 MCP 서버. 문서·코드·JIRA를 모아 wiki와 결함 사례를 만들고 MCP 도구 7개로 제공한다.
+요구사항: `plan/sw-지식베이스-mcp-구현-spec-v02.md`
+
+## 설치
+
+Python 3.12, Git 2.37 이상. 실제 wiki 빌드에는 Node.js 24 이상(시험에는 필요 없다).
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt            # 시험까지 하려면 requirements-dev.txt
+npm install                                          # llmwiki
+```
+
+## 설정
+
+- `config.yaml`: 저장소의 예시를 고친다. 모든 항목이 필요하고 모르는 키는 거부한다. 상대 경로는 이 파일 기준이다.
+  `backup.target_dir`는 미리 만든다.
+- `.env`: `.env.example`을 `config.yaml` 옆에 복사해 채운다.
+- 팀 공개: HTTPS 리버스 프록시 + `mcp.auth_enabled: true` + `MCP_AUTH_TOKENS`(쉼표로 여러 개) +
+  `mcp.allowed_hosts` / `mcp.allowed_origins`(공개 호스트명).
+
+## 실행
+
+모두 저장소 루트에서 `.venv/bin/python -m <모듈> [--config 파일]`.
+
+| 모듈 | 하는 일 |
+|---|---|
+| `scripts.init_kb_data` | kb-data 골격 생성(있는 파일은 덮어쓰지 않음). 이후 `git init`·첫 commit·remote 연결 |
+| `scripts.check_connections` | JIRA·Git·(Perforce)·LLM 접속 확인 |
+| `wiki_build.build` | wiki 빌드. `--skip-git`, `--skip-compile`, `--accept-drop`, `--retry-truncated`, `--dry-run` |
+| `collector.sync --once` | JIRA·GitHub·Perforce 수집과 사례 정리 |
+| `case_builder.run` | 사례 정리만. `--cleanup-only`는 오래된 분석 기록 삭제 |
+| `db.backup` | `cases.db` 백업 |
+| `mcp_server.server` | MCP 서버(상시 실행, systemd 등). 주소는 `http://<host>:<port>/mcp` |
+
+## cron
+
+하위 프로세스(git, p4, llmwiki)에는 시간 제한이 없다. 멈춘 작업이 잠금을 계속 잡지 않도록 `timeout`을 씌운다.
+
+```cron
+*/30 * * * *  cd /srv/kb/kb-server && timeout -k 60 25m .venv/bin/python -m collector.sync --once
+0 1 * * *     cd /srv/kb/kb-server && timeout -k 60 100m .venv/bin/python -m wiki_build.build
+50 2 * * *    cd /srv/kb/kb-server && timeout -k 60 5m .venv/bin/python -m case_builder.run --cleanup-only
+0 3 * * *     cd /srv/kb/kb-server && timeout -k 60 30m .venv/bin/python -m db.backup
+```
+
+시간은 초기 적재 뒤 실제 소요에 맞춰 늘린다. 시간 초과로 끝난 빌드는 다음 빌드의 0단계가 자동 생성 경로를 되돌린다.
+초기 적재와 §9.2 확인 전에는 cron을 켜지 않는다.
+
+## 시험
+
+네트워크·실제 LLM·Node 없이 돌고, 파일은 임시 폴더에만 만든다.
+
+```sh
+.venv/bin/python -m pytest                              # 전체
+.venv/bin/python -m pytest tests/test_mcp_server.py     # 파일 하나
+.venv/bin/python -m pytest -k find_cases                # 이름으로
+```
+
+| 파일 | 확인하는 것 |
+|---|---|
+| `test_common_config.py` | 설정 검증, `.env` 읽기와 시크릿 마스킹, 잠금, branch·모듈 판정, LLM 클라이언트 |
+| `test_config_boundary_accept.py` | 설정 값의 경계에서 허용되는 값 |
+| `test_db_and_backup.py` | DB 스키마, 백업과 검증 |
+| `test_search_index.py` | 절 분할, 식별자·한글 검색, 색인 교체 |
+| `test_wiki_build.py` | 정리 규칙, llmwiki 호출, 페이지 검사, index, Git 처리, 빌드 실패 복구 |
+| `test_collector.py` | JIRA·GitHub·Perforce 수집, 연결, revert, 접속 확인 |
+| `test_case_builder.py` | 사례 판정, 도착 순서, 정정 저장, LLM 실패, 기록 정리 |
+| `test_mcp_server.py` | 도구 7개, 인증, Host/Origin, 동시성, 경로 탈출, 로그 |
+| `test_e2e.py` | 초기화 → 빌드 → 수집 → MCP 호출 → 정정 저장 → 재빌드 검색 |
+
+## 실제 환경에서만 확인할 수 있는 것 (spec §9.2, §10)
+
+- 실제 LLM: 본문 품질, 인용·`## Sources` 준수, `tool_choice: "required"`, 최대 출력 토큰
+- 실제 JIRA·GHES·p4 접속. Perforce는 켜기 전 changelist 1,000건으로 한글·경로·JIRA 키 비율 확인
+- Node 24 + 실제 llm-wiki-compiler, `--retry-truncated` 재생성
+- 실제 사용할 MCP 클라이언트와의 호환, 프록시 뒤의 Host/Origin
+- Confluence 내보내기: 삭제 반영, `kb-data`의 별도 clone에서 commit·push
+- 백업 파일(`cases-*.db`)로 실제 복구해 사례 수 대조
+- 운영 투입 조건: 실제 사내 LLM으로 L1/TX 문서 10~20개 시범(원본 삭제·수정 반영, 범위 혼합)을 통과하기 전에는
+  전체 문서를 넣거나 cron을 켜지 않는다.

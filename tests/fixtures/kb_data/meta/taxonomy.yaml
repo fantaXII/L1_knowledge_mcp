@@ -1,0 +1,4 @@
+CP:
+  overall: [sw-architecture]
+  layers: [L1/TX, RF]
+  cross-cutting: [소모전류]

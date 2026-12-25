@@ -2,3 +2,19 @@
 /.omc
 # herdr_ctl (hctrl)
 /.herdr-flow
+# kb-server runtime and generated files
+.env
+.env.*
+!.env.example
+.venv/
+node_modules/
+__pycache__/
+.pytest_cache/
+/data/
+/mirrors/
+/logs/
+/kb-data/
+*.db
+*.db-wal
+*.db-shm
+*.db.tmp

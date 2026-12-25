@@ -1,0 +1,10 @@
+L1/TX:
+  paths:
+    - {path: "l1/tx/**", until: Y}
+    - {path: "phy_ctrl/tx/**", from: Z}
+L1/TX/power:
+  paths:
+    - {path: "l1/tx/power/**", until: Y}
+RF:
+  paths:
+    - "rf/**"
