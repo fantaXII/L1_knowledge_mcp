@@ -17,6 +17,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from common.config import ConfigError, load_config
 from common.env import load_env, setup_logging
+from common.version import __version__
 from mcp_server import tools
 
 log = logging.getLogger("mcp_server")
@@ -78,7 +79,7 @@ def _count(result: dict) -> int:
 
 def create_server(config) -> MCPServer:
     """도구는 동기 함수라 SDK가 스레드에서 실행한다."""
-    server = MCPServer("l1-knowledge", log_level="WARNING")
+    server = MCPServer("l1-knowledge", version=__version__, log_level="WARNING")
     slots = threading.BoundedSemaphore(config.mcp.max_concurrency)
 
     def run(name, function, *args):

@@ -443,6 +443,14 @@ def test_seven_tools_with_descriptions_over_http(kb):
     assert all(t.description and any("가" <= c <= "힣" for c in t.description) for t in listed)
 
 
+def test_server_info_reports_the_release_version(kb):
+    with serve(kb) as url:
+        async def work(client):
+            return client.server_info
+        info = with_client(url, work)
+    assert info.name == "l1-knowledge" and info.version == (REPO / "VERSION").read_text().strip()
+
+
 def test_bearer_token(kb):
     kb.config.mcp.__dict__.update(auth_enabled=True)
     with serve(kb, [TOKEN, "second-token"]) as url:

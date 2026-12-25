@@ -10,8 +10,29 @@ Python 3.12, Git 2.37 이상. 실제 wiki 빌드에는 Node.js 24 이상(시험�
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt            # 시험까지 하려면 requirements-dev.txt
-npm install                                          # llmwiki
+npm install                                          # llmwiki와 release 도구(release-it)
 ```
+
+## release
+
+`release-it`이 버전 bump → `CHANGELOG.md` 갱신 → commit(`chore(release): vX.Y.Z`) → `vX.Y.Z` 태그 → push →
+GitHub Release 생성까지 한다. 버전 기준은 `package.json`의 `version`이며 루트 `VERSION` 파일이 함께 올라가고,
+서버는 `VERSION`을 읽어 MCP serverInfo.version으로 알린다. release 전에 `.venv/bin/python -m pytest -q`가 돌고,
+실패하면 중단한다.
+
+- 사전 조건: `main` branch, 깨끗한 작업 트리, `.venv`(위 설치), `npm install` 완료.
+- 토큰은 환경 변수로만 준다(`.env`에 넣지 않는다): `GITHUB_TOKEN=$(gh auth token) npm run release`
+- 첫 release: `GITHUB_TOKEN=$(gh auth token) npm run release -- 0.1.0` (그 뒤에는 commit 종류로 다음 버전이 정해진다)
+- 미리보기: `npm run release -- --dry-run` (아무것도 바꾸지 않는다)
+
+commit 메시지는 Conventional Commits를 따른다. changelog와 다음 버전이 여기서 정해진다.
+
+| 종류 | 뜻 | 버전 |
+|---|---|---|
+| `feat:` | 기능 추가 | minor |
+| `fix:` | 결함 수정 | patch |
+| `docs:` `refactor:` `test:` `chore:` | 문서, 구조 개선, 시험, 기타 | (changelog 제외 또는 버전 변화 없음) |
+| `feat!:` 또는 본문에 `BREAKING CHANGE:` | 호환되지 않는 변경 | major |
 
 ## 설정
 
@@ -69,6 +90,7 @@ npm install                                          # llmwiki
 | `test_collector.py` | JIRA·GitHub·Perforce 수집, 연결, revert, 접속 확인 |
 | `test_case_builder.py` | 사례 판정, 도착 순서, 정정 저장, LLM 실패, 기록 정리 |
 | `test_mcp_server.py` | 도구 7개, 인증, Host/Origin, 동시성, 경로 탈출, 로그 |
+| `test_version.py` | VERSION·package.json·`common.version` 일치, release-it 설정 |
 | `test_e2e.py` | 초기화 → 빌드 → 수집 → MCP 호출 → 정정 저장 → 재빌드 검색 |
 
 ## 실제 환경에서만 확인할 수 있는 것 (spec §9.2, §10)
